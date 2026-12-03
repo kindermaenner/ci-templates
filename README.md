@@ -90,6 +90,38 @@ jobs:
 
 For Android releases, the signing key alias is detected from the keystore unless `key-alias` or the `RELEASE_KEY_ALIAS` secret is set. Any explicitly configured alias is validated as a private-key entry before Gradle builds the APK and (by default, via `build-aab: true`) the Android App Bundle (`.aab`). When R8/ProGuard generates `mapping.txt`, it is collected alongside the APK and AAB and uploaded to GitHub Releases and FTP (`latest/` and `versions/<tag>/`). The release workflow runs SonarQube analysis by default when `SONAR_TOKEN` and `SONAR_HOST_URL` are available; set `run-sonar: false` to disable it.
 
+#### Optional: Google Play upload (opt-in)
+Not every Android project is published in Google Play, so the upload is **disabled by default**. Enable it per project with `run-play-upload: true`. The signed `.aab` (and `mapping.txt`, if present) is then uploaded with `r0adkll/upload-google-play` after the GitHub Release has been published.
+
+```yaml
+jobs:
+  release:
+    uses: kindermaenner/ci-templates/.github/workflows/android-release.yml@main
+    secrets: inherit   # must provide PLAY_SERVICE_ACCOUNT_JSON
+    with:
+      app-slug: "my-app"
+      keystore-file: "my-app-release.jks"
+      run-play-upload: true
+      play-package-name: "com.example.myapp"
+      # optional, defaults shown:
+      # play-track: "internal"
+      # play-status: "completed"
+      # play-release-notes-locale: "de-DE"
+```
+
+| Input / Secret | Default | Meaning |
+|---|---|---|
+| `run-play-upload` | `false` | Enables the upload (requires `build-aab: true`) |
+| `play-package-name` | – | Application ID in Google Play |
+| `play-track` | `internal` | `internal`, `alpha`, `beta` or `production` |
+| `play-status` | `completed` | `completed`, `draft`, `inProgress`, `halted`. Use `draft` if Google rejects `completed` for an app that is still in draft state |
+| `play-release-notes-locale` | `de-DE` | Locale of the release notes |
+| `PLAY_SERVICE_ACCOUNT_JSON` (secret) | – | Content of the service account JSON key; maintained per project (or as organization secret) |
+
+Prerequisites per app: the first release was uploaded manually, the Google Play Android Developer API is enabled in the Google Cloud project, the service account is invited in the Play Console with release permissions for the app, and each tag yields a higher `versionCode` than the previous upload.
+
+Release notes are read from the body of the GitHub Release of the tag and written as `whatsnew-<locale>`. Google Play allows at most 500 characters: an empty or longer text aborts the upload with an error. Shorten the GitHub Release text and re-run.
+
 ### SonarQube project version
 Both SonarQube scan actions set `sonar.projectVersion` from Git tags, independent of the project's programming language or build system. A `vX.Y.Z` tag is passed as `X.Y.Z`; on branch and commit analyses, the latest reachable `vX.Y.Z` tag is used. Workflows using these actions should fetch tags and history (`actions/checkout` with `fetch-depth: 0`). If no release tag is reachable, the action logs a warning and leaves the version unset.
 

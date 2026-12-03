@@ -67,6 +67,36 @@ on:
         type: string
         default: ""
 
+      run-play-upload:
+        description: "Whether to upload the AAB to Google Play (opt-in; requires build-aab, play-package-name and the PLAY_SERVICE_ACCOUNT_JSON secret)"
+        required: false
+        type: boolean
+        default: false
+
+      play-package-name:
+        description: "Application ID of the app in Google Play (e.g. de.kindermaenner.monatsblitz)"
+        required: false
+        type: string
+        default: ""
+
+      play-track:
+        description: "Google Play track (internal, alpha, beta, production)"
+        required: false
+        type: string
+        default: "internal"
+
+      play-status:
+        description: "Release status in Google Play (completed, draft, inProgress, halted)"
+        required: false
+        type: string
+        default: "completed"
+
+      play-release-notes-locale:
+        description: "BCP 47 locale for the release notes taken from the GitHub Release (max. 500 characters)"
+        required: false
+        type: string
+        default: "de-DE"
+
     secrets:
       RELEASE_KEYSTORE_BASE64:
         required: true
@@ -79,6 +109,8 @@ on:
       FTP_USER:
         required: false
       FTP_PASSWORD:
+        required: false
+      PLAY_SERVICE_ACCOUNT_JSON:
         required: false
       SONAR_TOKEN:
         required: false
@@ -307,6 +339,58 @@ jobs:
               --generate-notes \
               build/dist/*
           fi
+
+      - name: Prepare Google Play release notes
+        if: ${{ inputs.run-play-upload }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          PLAY_PACKAGE_NAME: ${{ inputs.play-package-name }}
+          PLAY_SECRET: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          LOCALE: ${{ inputs.play-release-notes-locale }}
+          HAS_AAB: ${{ steps.artifacts.outputs.has_aab }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_AAB" != "true" ]; then
+            echo "::error::Google Play upload requires build-aab: true."
+            exit 1
+          fi
+          if [ -z "$PLAY_PACKAGE_NAME" ]; then
+            echo "::error::run-play-upload is enabled but play-package-name is empty."
+            exit 1
+          fi
+          if [ -z "$PLAY_SECRET" ]; then
+            echo "::error::run-play-upload is enabled but the PLAY_SERVICE_ACCOUNT_JSON secret is missing."
+            exit 1
+          fi
+
+          NOTES=$(gh release view "$RELEASE_TAG" --json body --jq '.body' | tr -d '\r')
+          NOTES=$(printf '%s' "$NOTES" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          if [ -z "$NOTES" ]; then
+            echo "::error::GitHub Release '$RELEASE_TAG' has no release notes; they are required for the Google Play upload."
+            exit 1
+          fi
+          LENGTH=$(printf '%s' "$NOTES" | python3 -c 'import sys; print(len(sys.stdin.read()))')
+          if [ "$LENGTH" -gt 500 ]; then
+            echo "::error::Release notes of '$RELEASE_TAG' have $LENGTH characters; Google Play allows at most 500. Shorten the GitHub Release text and re-run."
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/whatsnew"
+          printf '%s' "$NOTES" > "$RUNNER_TEMP/whatsnew/whatsnew-$LOCALE"
+
+      - name: Upload to Google Play
+        if: ${{ inputs.run-play-upload }}
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: ${{ inputs.play-package-name }}
+          releaseFiles: build/dist/${{ inputs.app-slug }}-${{ steps.version.outputs.tag }}.aab
+          mappingFile: ${{ steps.artifacts.outputs.has_mapping == 'true' && format('build/dist/{0}-{1}-mapping.txt', inputs.app-slug, steps.version.outputs.tag) || '' }}
+          track: ${{ inputs.play-track }}
+          status: ${{ inputs.play-status }}
+          whatsNewDirectory: ${{ runner.temp }}/whatsnew
 
       - name: Publish latest APK to FTP
         if: ${{ inputs.run-ftp-upload && inputs.ftp-target-path != '' }}
