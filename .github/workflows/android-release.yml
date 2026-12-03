@@ -32,7 +32,13 @@ on:
         default: true
 
       run-ftp-upload:
-        description: "Whether to upload built APKs to FTP"
+        description: "Whether to upload built release artifacts to FTP"
+        required: false
+        type: boolean
+        default: true
+
+      build-aab:
+        description: "Whether to also build an Android App Bundle (.aab) and collect mapping.txt"
         required: false
         type: boolean
         default: true
@@ -208,15 +214,20 @@ jobs:
           echo "key_alias=$KEY_ALIAS" >> $GITHUB_OUTPUT
           echo "Resolved Signing Key Alias: $KEY_ALIAS"
 
-      - name: Build Release APK
+      - name: Build Release APK and AAB
         env:
           GRADLE_OPTS: "-Dorg.gradle.daemon=true"
           RELEASE_KEYSTORE: ${{ runner.temp }}/${{ inputs.keystore-file }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ steps.keystore.outputs.key_alias }}
+          BUILD_AAB: ${{ inputs.build-aab }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease \
+          TASKS="assembleRelease"
+          if [ "$BUILD_AAB" = "true" ]; then
+            TASKS="$TASKS bundleRelease"
+          fi
+          ./gradlew $TASKS \
             -PversionName=${{ steps.version.outputs.version }} \
             -PversionCode=${{ steps.version.outputs.version_code }} \
             --stacktrace
@@ -229,10 +240,12 @@ jobs:
           sonar-host-url: ${{ secrets.SONAR_HOST_URL }}
 
       - name: Prepare Release Artifacts
+        id: artifacts
         shell: bash
         env:
           APP_SLUG: ${{ inputs.app-slug }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          BUILD_AAB: ${{ inputs.build-aab }}
         run: |
           mkdir -p build/dist
           APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" ! -name "*-androidTest.apk" | head -n 1)
@@ -244,9 +257,37 @@ jobs:
           cp "$APK_FILE" "build/dist/${APP_SLUG}.apk"
           cp "$APK_FILE" "build/dist/${APP_SLUG}-${RELEASE_TAG}.apk"
 
+          if [ "$BUILD_AAB" = "true" ]; then
+            AAB_FILE=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+            if [ -z "$AAB_FILE" ]; then
+              echo "::error::No release AAB found in app/build/outputs/bundle/release!"
+              exit 1
+            fi
+            echo "Found AAB: $AAB_FILE"
+            cp "$AAB_FILE" "build/dist/${APP_SLUG}.aab"
+            cp "$AAB_FILE" "build/dist/${APP_SLUG}-${RELEASE_TAG}.aab"
+            echo "has_aab=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_aab=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          MAPPING_FILE="app/build/outputs/mapping/release/mapping.txt"
+          if [ -f "$MAPPING_FILE" ]; then
+            echo "Found mapping.txt: $MAPPING_FILE"
+            cp "$MAPPING_FILE" "build/dist/${APP_SLUG}-mapping.txt"
+            cp "$MAPPING_FILE" "build/dist/${APP_SLUG}-${RELEASE_TAG}-mapping.txt"
+            echo "has_mapping=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_mapping=false" >> "$GITHUB_OUTPUT"
+          fi
+
           cd build/dist
           sha256sum "${APP_SLUG}.apk" > "${APP_SLUG}.apk.sha256"
           sha256sum "${APP_SLUG}-${RELEASE_TAG}.apk" > "${APP_SLUG}-${RELEASE_TAG}.apk.sha256"
+          if [ "$BUILD_AAB" = "true" ]; then
+            sha256sum "${APP_SLUG}.aab" > "${APP_SLUG}.aab.sha256"
+            sha256sum "${APP_SLUG}-${RELEASE_TAG}.aab" > "${APP_SLUG}-${RELEASE_TAG}.aab.sha256"
+          fi
           ls -la
 
       - name: Publish GitHub Release
@@ -283,6 +324,48 @@ jobs:
         uses: kindermaenner/ci-templates/.github/actions/ftp-upload@main
         with:
           source-path: build/dist/${{ inputs.app-slug }}-${{ steps.version.outputs.tag }}.apk
+          target-path: ${{ inputs.ftp-target-path }}/versions/${{ steps.version.outputs.tag }}
+          ftp-host: ${{ secrets.FTP_HOST }}
+          ftp-user: ${{ secrets.FTP_USER }}
+          ftp-password: ${{ secrets.FTP_PASSWORD }}
+
+      - name: Publish latest AAB to FTP
+        if: ${{ inputs.run-ftp-upload && inputs.ftp-target-path != '' && steps.artifacts.outputs.has_aab == 'true' }}
+        uses: kindermaenner/ci-templates/.github/actions/ftp-upload@main
+        with:
+          source-path: build/dist/${{ inputs.app-slug }}-${{ steps.version.outputs.tag }}.aab
+          target-path: ${{ inputs.ftp-target-path }}/latest
+          target-filename: ${{ inputs.app-slug }}.aab
+          ftp-host: ${{ secrets.FTP_HOST }}
+          ftp-user: ${{ secrets.FTP_USER }}
+          ftp-password: ${{ secrets.FTP_PASSWORD }}
+
+      - name: Publish versioned AAB to FTP
+        if: ${{ inputs.run-ftp-upload && inputs.ftp-target-path != '' && steps.artifacts.outputs.has_aab == 'true' }}
+        uses: kindermaenner/ci-templates/.github/actions/ftp-upload@main
+        with:
+          source-path: build/dist/${{ inputs.app-slug }}-${{ steps.version.outputs.tag }}.aab
+          target-path: ${{ inputs.ftp-target-path }}/versions/${{ steps.version.outputs.tag }}
+          ftp-host: ${{ secrets.FTP_HOST }}
+          ftp-user: ${{ secrets.FTP_USER }}
+          ftp-password: ${{ secrets.FTP_PASSWORD }}
+
+      - name: Publish latest Mapping to FTP
+        if: ${{ inputs.run-ftp-upload && inputs.ftp-target-path != '' && steps.artifacts.outputs.has_mapping == 'true' }}
+        uses: kindermaenner/ci-templates/.github/actions/ftp-upload@main
+        with:
+          source-path: build/dist/${{ inputs.app-slug }}-${{ steps.version.outputs.tag }}-mapping.txt
+          target-path: ${{ inputs.ftp-target-path }}/latest
+          target-filename: ${{ inputs.app-slug }}-mapping.txt
+          ftp-host: ${{ secrets.FTP_HOST }}
+          ftp-user: ${{ secrets.FTP_USER }}
+          ftp-password: ${{ secrets.FTP_PASSWORD }}
+
+      - name: Publish versioned Mapping to FTP
+        if: ${{ inputs.run-ftp-upload && inputs.ftp-target-path != '' && steps.artifacts.outputs.has_mapping == 'true' }}
+        uses: kindermaenner/ci-templates/.github/actions/ftp-upload@main
+        with:
+          source-path: build/dist/${{ inputs.app-slug }}-${{ steps.version.outputs.tag }}-mapping.txt
           target-path: ${{ inputs.ftp-target-path }}/versions/${{ steps.version.outputs.tag }}
           ftp-host: ${{ secrets.FTP_HOST }}
           ftp-user: ${{ secrets.FTP_USER }}
