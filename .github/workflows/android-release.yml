@@ -264,6 +264,12 @@ jobs:
             -PversionCode=${{ steps.version.outputs.version_code }} \
             --stacktrace
 
+      - name: Generate coverage report for SonarQube
+        if: ${{ inputs.run-sonar }}
+        run: |
+          chmod +x gradlew
+          ./gradlew koverXmlReport --stacktrace
+
       - name: Run SonarQube Scan
         if: ${{ inputs.run-sonar }}
         uses: kindermaenner/ci-templates/.github/actions/sonar-gradle@main
