@@ -133,6 +133,14 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric Android SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-jars-${{ runner.os }}-${{ hashFiles('**/robolectric.properties', '**/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-jars-${{ runner.os }}-
+
       - name: Restore release keystore
         run: |
           echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/${{ inputs.keystore-file }}"
